@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import axios from 'axios';
 
 function ForgetPassword() {
@@ -19,7 +19,7 @@ function ForgetPassword() {
       setMessage(res.data.message);
       setEmail('');
     } catch (err) {
-      setError(err.response.data.message || 'An error occurred');
+      setError(err.response.data.message || 'Đã xảy ra lỗi');
     } finally {
       setLoading(false);
     }

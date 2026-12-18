@@ -1,6 +1,31 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import axios from "axios";
 import { Link, useParams } from "react-router-dom";
+
+const parseImages = (avatar) => {
+    if (!avatar) return [];
+    if (Array.isArray(avatar)) return avatar;
+    try {
+        const parsed = JSON.parse(avatar);
+        if (Array.isArray(parsed)) return parsed;
+        return [avatar];
+    } catch {
+        return String(avatar)
+            .includes(",")
+            ? String(avatar)
+                  .split(",")
+                  .map((s) => s.trim())
+                  .filter(Boolean)
+            : [avatar]; 
+    }
+};
+const normalizeOldImages = (avatar) =>
+    parseImages(avatar)
+        .map((img) => ({
+            name: typeof img === "string" ? img : img?.name || img?.url,
+            checked: false,
+        }))
+        .filter((img) => img.name);
 
 function Update() {
     const { id } = useParams();
@@ -16,22 +41,21 @@ function Update() {
         password: "",
         role: "member",
     });
-
-    const [message, setMessage] = useState("");
-    const [success, setSuccess] = useState(false);
+    const initialDataRef = useRef({...setInputs})
+    const fileInputRef = useRef(null);
     const [countries, setCountries] = useState([]);
-    const [files, setFiles] = useState([]);
     const [oldImages, setOldImages] = useState([]);
     const [avatarCheckBox, setAvatarCheckBox] = useState([]);
+    const [files, setFiles] = useState([]);
     const [errors, setErrors] = useState({});
+    const [message, setMessage] = useState("");
+    const [submitting, setSubmitting] = useState(false);
 
     // Lấy danh sách quốc gia từ Backend
     useEffect(() => {
         const fetchCountries = async () => {
             try {
-                const response = await axios.get(
-                    "http://localhost:5000/api/admin/country/list"
-                );
+                const response = await axios.get("http://localhost:5000/api/admin/country/list");
                 const list = response.data?.data ?? response.data ?? [];
                 setCountries(Array.isArray(list) ? list : []);
             } catch (error) {
@@ -42,29 +66,24 @@ function Update() {
     }, []);
 
     // Lấy thông tin user theo ID
-    useEffect(() => {
+    const fetchUser = async () => {
         if (!id) {
             setMessage("Không tìm thấy ID người dùng.");
-            setSuccess(false);
             return;
         }
 
-        const token = localStorage.getItem("token");
-        const config = {
-            headers: {
-                Authorization: 'Bearer '+ token,
-                Accept: "application/json",
-            },
-        };
-
-        axios
-            .get('http://localhost:5000/api/admin/user/show/'+ id, config)
-            .then((response) => {
-                console.log(response.data.data)
-                const user  = response.data.data;
+        try {            
+            const token = localStorage.getItem("token");
+            const config = {
+                headers: {
+                    Authorization: 'Bearer '+ token,
+                    Accept: "application/json",
+                },
+            };
+            const response = await axios.get('http://localhost:5000/api/admin/user/show/'+ id, config);
+                const user = response.data.data;
                 if (!user) {
                     setMessage("Không tìm thấy dữ liệu người dùng.");
-                    setSuccess(false);
                     return;
                 }
                 const loadedInputs = {
@@ -75,39 +94,33 @@ function Update() {
                     id_country: user.id_country ?? "",
                     password: "",
                     role: user.role || user.level || "member",
-                };
-
-                let images = [];
-                if (user.avatar) {
-                    if (Array.isArray(user.avatar)) {
-                        images = user.avatar;
-                    } else if (typeof user.avatar === "string") {
-                        try {
-                            const parsed = JSON.parse(user.avatar);
-                            images = Array.isArray(parsed) ? parsed : [user.avatar];
-                        } catch {
-                            // Trường hợp chuỗi phân tách dấu phẩy hoặc 1 tên file đơn
-                            images = user.avatar.includes(",")
-                                ? user.avatar.split(",").map((s) => s.trim())
-                                : [user.avatar];
-                        }
-                    }
                 }
 
-                setOldImages(
-                    images.map((img) => ({
-                        name: img,
-                        checked: false,
-                    }))
-                );
-                setInputs(loadedInputs); // Cập nhật State Inputs bằng thông tin người dùng vừa lấy từ BE
-                setErrors({}); 
-            })
-            .catch((err) => {
-                console.error(err);
-                setMessage("Không thể lấy thông tin tài khoản");
-                setSuccess(false);
-            });
+                setInputs(loadedInputs);
+                initialDataRef.current = { ...loadedInputs };
+                setOldImages(normalizeOldImages(user.avatar));
+
+                setAvatarCheckBox([]);
+                setFiles([]);                
+                setErrors({});
+                setMessage("");
+                // xóa giá trị đang lưu trong ô chọn file (input type="file"), giúp người dùng có thể chọn lại cùng một hình ảnh sau khi cập nhật.
+                if (fileInputRef.current) { 
+                    fileInputRef.current.value = "";
+                }                
+        } catch (error) {
+            console.error("Lỗi lấy thông tin user:", error);
+            setMessage(
+                error.response?.data?.message ||
+                "Không thể lấy thông tin tài khoản."
+            );
+        }
+    }
+
+    // Lấy thông tin user khi component được tải
+    useEffect(() => {
+        fetchUser();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [id]);
 
     // Cập nhật State khi nhập liệu
@@ -137,30 +150,17 @@ function Update() {
         );
     };
 
-    // Khôi phục dữ liệu ban đầu
-    const handleReset = (e) => {
-        e.preventDefault();
-        setInputs((state) => ({
-            ...state,
-            password: "",
-        }));
-        setAvatarCheckBox([]);
-        setFiles([]);
-        setErrors({});
-        setMessage("");
-        setSuccess(false);
-    };
-
     // Chọn ảnh mới và kiểm tra giới hạn
     const handleFile = (e) => {
         const selectedFiles = Array.from(e.target.files || []);
-        let error = {};
         const remainOldImages = oldImages.filter((item) => !item.checked).length;
+        const newErrors = {};
 
-        if (remainOldImages + selectedFiles > 3) {
-            setErrors({
-                avatar: "Tổng số ảnh sau khi cập nhật không được vượt quá 3",
-            });
+        if (remainOldImages + selectedFiles.length > 3) {
+            newErrors.avatar=
+                "Tổng số ảnh sau khi cập nhật không được vượt quá 3";
+           
+            setErrors(newErrors);
             e.target.value = "";
             return;
         }
@@ -169,16 +169,14 @@ function Update() {
         
         selectedFiles.forEach((item) => {
             if (!validTypes.includes(item.type)) {
-                error.avatar = "File phải là jpg, jpeg, png hoặc webp";
-            }
-
-            if (item.size > 1024 * 1024) {
-                error.avatar = "File không được lớn hơn 1MB";
+                newErrors.avatar = "File phải là jpg, jpeg, png hoặc webp";
+            }else if (item.size > 1024 * 1024) {
+                newErrors.avatar = "File không được lớn hơn 1MB";
             }
         });
 
-        if (Object.keys(error).length > 0) {
-            setErrors(error);
+        if (Object.keys(newErrors).length > 0) {
+            setErrors(newErrors);
             e.target.value = "";
             return;
         }
@@ -187,12 +185,33 @@ function Update() {
         setFiles(selectedFiles);
     };
 
+    // Khôi phục dữ liệu ban đầu
+    const handleReset = (e) => {
+        e.preventDefault();
+
+        setInputs({ ...initialDataRef.current, password: "" });
+        setOldImages((state) =>
+            state.map((item) => ({
+                ...item,
+                checked: false,
+            }))
+        );
+        setAvatarCheckBox([]);
+        setFiles([]);
+        setErrors({});
+        setMessage("");
+
+        if (fileInputRef.current) {
+            fileInputRef.current.value = "";
+        }
+    };
+
     // Gửi dữ liệu cập nhật
     const handleSubmit = async (e) => {
         e.preventDefault();
 
         let flag = true;
-        let errorSubmit = {};
+        const errorSubmit = {};
 
         if(inputs.name == "") {
             errorSubmit.name = "Vui lòng nhập tên";
@@ -205,15 +224,20 @@ function Update() {
         }
 
         if(inputs.phone == "") {
-            errorSubmit.email = "Vui lòng nhập email";
+            errorSubmit.phone = "Vui lòng nhập phone";
             flag = false;
         }
 
         if(inputs.address == "") {
-            errorSubmit.email = "Vui lòng nhập email";
+            errorSubmit.address = "Vui lòng nhập address";
             flag = false;
         }
 
+        setErrors(errorSubmit);
+
+        if (!flag) {
+            return;
+        }
         const token = localStorage.getItem("token");
         const config = {
             headers: {
@@ -233,20 +257,16 @@ function Update() {
         if (inputs.password.trim()) {
             formData.append("password", inputs.password);
         }
-
+        // Gửi ảnh mới
         files.forEach((item) => {
             formData.append("avatar[]", item);
         });
-
-        const imageDelete = oldImages.filter((item) => item.checked).map((item) => item.name);
-
-        imageDelete.forEach((item) => {
-            formData.append("imageDelete", item)
-        })
-
+        // Gửi danh sách ảnh cũ cần xóa
         avatarCheckBox.forEach((item) => {
             formData.append("avatarCheckBox[]", item)
         })
+        setSubmitting(true);
+        setMessage("")
 
         axios.put('http://localhost:5000/api/admin/user/edit/'+ id,formData,config)
         .then((res) => { 
@@ -290,12 +310,16 @@ function Update() {
                 });
             }
         })
-        .catch((err) => { 
+        .catch((err) => {
             console.log(err);
-            if(err.res){
-                console(err.res.data);
+            if (err.response) {
+                console.log(err.response.data);
+                setErrors(err.response.data?.errors || {});
+                setMessage(err.response.data?.message || "Cập nhật thất bại");
+            } else {
+                setMessage("Không thể kết nối đến Backend");
             }
-        })
+        });
     };
 
     return (
@@ -323,16 +347,13 @@ function Update() {
             {/* Main Content */}
             <div className="flex-grow-1 p-4">
                 <h1 className="text-success">Forms</h1>
+                {message && <div className="alert alert-danger">{message}</div>}
+                
                 <div className="card shadow-sm mt-4">
                     <div className="card-header bg-success text-white">
                         Edit User
                     </div>
                     <div className="card-body">
-                        {message && (
-                            <div className={`alert ${success ? "alert-success" : "alert-danger"}`} role="alert">
-                                {message}
-                            </div>
-                        )}
 
                         <form onSubmit={handleSubmit} onReset={handleReset}>
                             <div className="mb-3">
@@ -439,7 +460,7 @@ function Update() {
                             <div className="mb-3">
                                 <label htmlFor="role" className="form-label">
                                     Role
-                                </label>a
+                                </label>
                                 <select
                                     className="form-select"
                                     id="role"
@@ -461,8 +482,8 @@ function Update() {
                                     multiple
                                     onChange={handleFile}
                                 />
-                                {errors.image && (
-                                    <small className="text-danger">{errors.image}</small>
+                                {errors.avatar && (
+                                    <small className="text-danger">{errors.avatar}</small>
                                 )}
                             </div>
 
@@ -491,7 +512,6 @@ function Update() {
                                             >
                                                 <img
                                                     src={'http://localhost:5000/' + String(item.name).replace(/^\/+/, "")}
-                                                    alt={item.name}
                                                     width="80"
                                                     height="100"
                                                 />
@@ -546,10 +566,11 @@ function Update() {
                             <button
                                 type="submit"
                                 className="btn btn-success me-2"
+                                disabled={submitting}
                             >
                                 Submit
                             </button>
-                            <button type="reset" className="btn btn-secondary">
+                            <button type="reset" className="btn btn-secondary" disabled={submitting}>
                                 Reset
                             </button>
                         </form>
